@@ -2,11 +2,11 @@
 
 <p align="center">
   <strong>让 AI 的设计和实现贴合项目真实规模</strong><br>
-  面向 Codex 的项目上下文 Skill
+  面向各类 coding Agent 的项目上下文 Skill
 </p>
 
 <p align="center">
-  <a href="https://github.com/xie480/ScaleAtlas/releases/latest"><img src="https://img.shields.io/github/v/release/xie480/ScaleAtlas?display_name=tag" alt="Latest release"></a>
+  <a href="https://github.com/xie480/ScaleAtlas/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.0-2563eb" alt="Release v1.0.0"></a>
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB" alt="Python 3.12 or later">
   <img src="https://img.shields.io/badge/dependencies-standard%20library-5B8C5A" alt="Python standard library only">
 </p>
@@ -27,6 +27,8 @@
 
 后续需求分析、设计、编码、测试和评审都会以画像为边界。这样既能覆盖真实的性能与可靠性要求，也能避免因假设规模而引入多余组件。
 
+ScaleAtlas 采用通用的 [Agent Skills 目录结构](https://agentskills.io/specification)，核心说明在 <code>SKILL.md</code>，辅助脚本只使用 Python 标准库。支持该格式的 coding Agent 可按自身规则加载；没有自动发现能力的 Agent 也可以直接读取 <code>SKILL.md</code> 并调用脚本。仓库中的 <code>agents/openai.yaml</code> 仅提供可选的 OpenAI 界面元数据。
+
 **适合**希望 coding Agent 持续遵循项目现实约束的团队和个人。
 
 **不包含**压测、并发缺陷专项检查，也不替用户指定 Redis、消息队列或固定架构。需要实测时，由未来的 ScaleProof 负责。
@@ -45,28 +47,31 @@
 
 ## 安装
 
-### Codex Skill Installer
+### Codex 安装
 
-在 Codex 中运行：
+在 Codex 中使用 Skill Installer：
 
     $skill-installer --url https://github.com/xie480/ScaleAtlas/tree/v1.0.0/skills/scale-atlas
 
-然后在目标项目会话中运行 <code>$scale-atlas 初始化当前项目画像</code>。Skill 安装到用户目录后可供各项目调用。
+然后调用 <code>$scale-atlas 初始化当前项目画像</code>。Codex 会在新会话中发现用户级 Skill。
 
-### 手动安装
+### 其他 Agent 安装
 
-把 [skills/scale-atlas](skills/scale-atlas/) 整个目录复制到 Codex 用户级 Skill 目录：
+把 <code>skills/scale-atlas</code> 整个目录放入目标 Agent 支持的项目级或用户级 Skill 目录。若 Agent 支持 Agent Skills 格式，按其发现规则加载；若没有自动发现机制，可直接让 Agent 阅读目录中的 <code>SKILL.md</code>。运行辅助脚本需要 Python 3.12+。
 
-| 系统 | 目录 |
+Codex 的常用目录示例：
+
+| 范围 | 目录 |
 | --- | --- |
-| Windows | <code>%USERPROFILE%\\.agents\\skills\\scale-atlas</code> |
-| macOS / Linux | <code>~/.agents/skills/scale-atlas</code> |
+| 项目级 | <code>&lt;repo&gt;/.agents/skills/scale-atlas</code> |
+| 用户级 Windows | <code>%USERPROFILE%\.agents\skills\scale-atlas</code> |
+| 用户级 macOS / Linux | <code>~/.agents/skills/scale-atlas</code> |
 
-若同名目录已存在，请先比较内容再更新。Codex 会自动发现新 Skill。当前会话尚未加载时，可重启 Codex。
+其他 Agent 的目录约定可能不同。请按对应 Agent 的 Skill 安装说明放置。不要覆盖已有同名目录，先比较内容再更新。
 
 ### 持续应用
 
-Skill 支持显式调用。若希望每次任务都读取画像，可自行把下面的规则加入目标项目的 <code>AGENTS.md</code>：
+Skill 可由用户显式调用。若希望每次项目任务都读取画像，可将下面的规则加入项目指令文件（例如支持该机制的 Agent 使用 <code>AGENTS.md</code>）：
 
 > 需求分析、设计、编码、重构、测试和评审前调用 $scale-atlas，读取当前 checkout 对应的持久画像和可比实测基线。画像缺失时先初始化。关键依赖变化先征得同意并更新画像，完成后复核。
 
@@ -74,10 +79,8 @@ Skill 支持显式调用。若希望每次任务都读取画像，可自行把�
 
 脚本需要 Python 3.12+。Git 项目需要 Git 2.31+。
 
-    $cli = "$HOME\\.agents\\skills\\scale-atlas\\scripts\\atlas.py"
-    $root = "D:\\Work\\my-project"
-    python -I -B $cli status $root
-    python -I -B $cli scan $root
+    python -I -B <skill-directory>/scripts/atlas.py status <project-directory>
+    python -I -B <skill-directory>/scripts/atlas.py scan <project-directory>
 
 <code>status</code> 只读画像、关键配置变化和基线状态。<code>scan</code> 展示待确认技术线索。两轮用户确认完成后才使用 <code>apply</code> 写画像。输入格式和更新规则见[数据契约](skills/scale-atlas/references/contract.md)。
 
@@ -109,7 +112,7 @@ Windows、Python 3.13 环境下的 22 项自动化测试已通过，覆盖空目
 
 ## 设计参考
 
-[Conductor](https://github.com/wshobson/agents/tree/main/plugins/conductor) 的上下文工作流、[Spec Kit](https://github.com/github/spec-kit/blob/main/templates/plan-template.md) 的技术约束检查和 [GSD](https://github.com/gsd-build/get-shit-done/blob/main/get-shit-done/workflows/map-codebase.md) 的分层扫描提供了机制参考。只借鉴工作方法，没有引入其代码或框架。
+文件格式遵循 [Agent Skills 规范](https://agentskills.io/specification)。设计过程参考了 [Conductor](https://github.com/wshobson/agents/tree/main/plugins/conductor) 的上下文工作流、[Spec Kit](https://github.com/github/spec-kit/blob/main/templates/plan-template.md) 的技术约束检查，以及 [GSD](https://github.com/gsd-build/get-shit-done/blob/main/get-shit-done/workflows/map-codebase.md) 的分层扫描机制。只借鉴工作方法，没有引入其代码或框架。
 
 ## 发布
 
