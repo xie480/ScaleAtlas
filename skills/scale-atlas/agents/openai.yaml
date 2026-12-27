@@ -1,0 +1,4 @@
+interface:
+  display_name: "ScaleAtlas"
+  short_description: "确认技术栈与业务规模，让设计、编码和评审遵循实际项目约束"
+  default_prompt: "用 $scale-atlas 读取当前项目画像，缺失时先分两轮向我确认。"

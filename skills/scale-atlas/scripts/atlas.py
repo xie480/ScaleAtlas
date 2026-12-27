@@ -202,3 +202,186 @@ def inspect(root, full):
     rows = [dict(component=c, signal=s, path=p, version=v or None, confidence="inferred")
             for c, s, p, v in sorted(findings)]
     return dict(files=fingerprints, findings=rows, skipped=skipped)
+
+
+PROFILE_HEADER = "# ScaleAtlas\n\n```json\n"
+END = "\n```\n"
+GROUPS = ("used", "declared", "planned")
+SECRET = re.compile(r"(?i)://|@|[=\x00-\x1f`]|password|secret|token|private.key|api.key|credential|密码|密钥|账号|令牌|[a-z0-9_-]{32,}")
+
+
+def read_profile(path):
+    """返回画像和原始内容摘要。拒绝覆盖格式未知或手工扩展的文件。"""
+    if not path.exists():
+        return None, None
+    raw = path.read_bytes()
+    body = raw.decode("utf-8").replace("\r\n", "\n")
+    if not body.startswith(PROFILE_HEADER) or not body.endswith(END):
+        raise ValueError("unknown profile format")
+    profile = json.loads(body[len(PROFILE_HEADER):-len(END)])
+    if (not isinstance(profile, dict) or profile.get("schema") != 1
+            or profile.get("confirmed") is not True or not isinstance(profile.get("files"), dict)):
+        raise ValueError("unsupported or unconfirmed profile")
+    return profile, digest(raw)
+
+
+def baseline(path, head, fingerprint):
+    """仅核验基线头部，命中后仍须人工核对环境、负载和实测报告。"""
+    if not path.exists():
+        return "missing"
+    with path.open("rb") as stream:
+        header = stream.read(8192).decode("utf-8", "replace")
+    fields = {}
+    for key in ("commit", "fingerprint", "measured_at", "valid_until"):
+        values = re.findall(r"(?m)^" + key + r": ([^\s]+)\r?$", header)
+        if len(values) != 1:
+            return "unverified"
+        fields[key] = values[0]
+    try:
+        start = datetime.fromisoformat(fields["measured_at"])
+        end = datetime.fromisoformat(fields["valid_until"])
+        current = now()
+        if end <= current:
+            return "expired"
+        if start > current or start >= end:
+            return "unverified"
+    except (ValueError, TypeError):
+        return "unverified"
+    if not head or head == "unborn" or head != fields["commit"] or fingerprint != fields["fingerprint"]:
+        return "mismatch"
+    return "verify_environment_and_workload"
+
+
+def protection(root, owner, head):
+    """检查两侧索引及持久根忽略规则，不自动取消跟踪。"""
+    ignore = safe(owner / ".gitignore")
+    lines = ignore.read_bytes().decode("utf-8-sig").splitlines() if ignore.exists() else []
+    if head is None:
+        return False, RULE in lines
+    tracked = any(git(p, "ls-files", "--", CONTEXT) for p in {root, owner})
+    ignored = bool(git(owner, "check-ignore", "--no-index", "--", CONTEXT + "/", allowed=(0, 1)))
+    return tracked, ignored and any(s in lines for s in (RULE, CONTEXT + "/", CONTEXT, "/" + CONTEXT))
+
+
+def text_field(value):
+    """校验人工录入的短描述，拒绝疑似连接串、凭据及多行内容。"""
+    if not isinstance(value, str) or not value.strip() or len(value) > 160 or SECRET.search(value):
+        raise ValueError("unsafe or invalid confirmation text")
+    return value.strip()
+
+
+def confirm(request, previous, review, scan, head):
+    """合并明确确认的字段。技术分组按组替换，业务按字段增量更新。"""
+    if (not isinstance(request, dict) or request.get("review") != review
+            or request.get("confirmed") is not True
+            or set(request) - {"review", "confirmed", "stack", "business"}):
+        raise ValueError("missing confirmation or stale review")
+    stack = request.get("stack", {})
+    business = request.get("business", {})
+    if (not isinstance(stack, dict) or not isinstance(business, dict)
+            or set(stack) - set(GROUPS) or set(business) - set(BUSINESS)):
+        raise ValueError("invalid fields")
+    if previous is None and (set(stack) != set(GROUPS) or set(business) != set(BUSINESS)):
+        raise ValueError("both rounds required")
+    profile = previous or dict(schema=1, confirmed=True, stack={}, business={})
+    stamp = now().isoformat()
+    for group, items in stack.items():
+        if not isinstance(items, list):
+            raise ValueError("expected list")
+        records = []
+        for item in items:
+            if type(item) is int and 0 <= item < len(scan["findings"]):
+                row = scan["findings"][item].copy()
+                row["confidence"] = "confirmed"
+                row["confirmed_at"] = stamp
+            elif isinstance(item, str):
+                row = dict(component=text_field(item), signal="user", confidence="confirmed", confirmed_at=stamp)
+            elif isinstance(item, dict) and item in profile["stack"].get(group, []):
+                row = item
+            else:
+                raise ValueError("invalid evidence reference")
+            records.append(row)
+        profile["stack"][group] = records
+    for key, value in business.items():
+        profile["business"][key] = text_field(value) if value is not None else None
+    profile.update(scanner=VERSION, confirmed_at=stamp, scanned_at=scan["at"], head=head,
+                   files=scan["files"], fingerprint=token(scan["files"]))
+    return profile
+
+
+def save(owner, path, original, profile, ignored, root, head):
+    """追加忽略行，在同卷准备完整内容，复查旧版本后原子替换唯一画像。"""
+    import tempfile
+
+    if not ignored:
+        ignore = safe(owner / ".gitignore")
+        old = ignore.read_bytes() if ignore.exists() else b""
+        newline = b"\r\n" if b"\r\n" in old else b"\n"
+        with ignore.open("ab") as stream:
+            if old and not old.endswith(b"\n"):
+                stream.write(newline)
+            stream.write(RULE.encode() + newline)
+    if protection(root, owner, head) != (False, True):
+        raise ValueError("context not protected")
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if linked(path.parent):
+        raise ValueError("unsafe context")
+    payload = PROFILE_HEADER + json.dumps(profile, ensure_ascii=False, indent=2) + END
+    with tempfile.NamedTemporaryFile(dir=owner, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(payload.encode())
+            stream.close()
+            if read_profile(safe(path))[1] != original:
+                raise ValueError("profile changed")
+            temp.replace(path)
+        finally:
+            stream.close()
+            temp.unlink(missing_ok=True)
+
+
+def execute(command, directory):
+    """执行只读状态、完整扫描或基于复核标识的确认写入。"""
+    root, owner, head = locate(directory)
+    folder = owner / CONTEXT
+    if linked(folder):
+        raise ValueError("unsafe context")
+    path = safe(folder / "profile.md")
+    base = safe(folder / "performance-baseline.md")
+    tracked, ignored = protection(root, owner, head)
+    if tracked:
+        raise ValueError("tracked .project-context detected; resolve explicitly before use")
+    previous, revision = read_profile(path)
+    scan = inspect(root, command != "status")
+    current = scan["files"]
+    old = previous["files"] if previous else {}
+    fingerprint = token(current)
+    result = dict(root=str(root), owner=str(owner), head=head, scanner=VERSION, ignored=ignored,
+                  profile=previous, fingerprint=fingerprint, skipped=scan["skipped"],
+                  scanner_changed=bool(previous and previous.get("scanner") != VERSION),
+                  changed=sorted(k for k in current.keys() | old.keys() if current.get(k) != old.get(k)),
+                  baseline=baseline(base, head, fingerprint))
+    if command == "status":
+        return result
+    review = token([VERSION, str(root), str(owner), head, revision, scan])
+    scan["at"] = now().isoformat()
+    if command == "scan":
+        return dict(result, review=review, scanned_at=scan["at"], findings=scan["findings"],
+                    business_fields=BUSINESS)
+    request = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+    profile = confirm(request, previous, review, scan, head)
+    save(owner, path, revision, profile, ignored, root, head)
+    return dict(saved=str(path), confirmed_at=profile["confirmed_at"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["status", "scan", "apply"])
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(execute(args.command, args.directory), ensure_ascii=True, indent=2))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        sys.exit("Atlas: " + type(error).__name__ + " (check path, encoding, permissions and JSON)")
+    except ValueError as error:
+        sys.exit("Atlas: " + str(error))
