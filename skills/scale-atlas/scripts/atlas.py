@@ -25,12 +25,12 @@ MANIFEST = set(("package.json pyproject.toml requirements.txt go.mod pom.xml bui
 LOCK = set("package-lock.json pnpm-lock.yaml yarn.lock poetry.lock uv.lock go.sum cargo.lock".split())
 # 仅输出固定词表中的组件，避免把任意包名、镜像地址、变量和值带到画像。
 ALIASES = {
-    "Node.js": "node|nodejs", "Spring Boot": "spring-boot|springframework.boot",
+    "Node.js": "node|nodejs", "Spring Boot": "spring-boot|springframework.boot|springapplication",
     "Redis": "redis|ioredis|jedis|lettuce|spring-boot-starter-data-redis",
     "PostgreSQL": "postgres|postgresql|pg|psycopg|psycopg2|asyncpg",
     "MongoDB": "mongo|mongodb|mongoose|pymongo", "RabbitMQ": "rabbitmq|amqplib|pika",
     "Kafka": "kafka|kafkajs|kafka-python", "MySQL": "mysql|mysql2|pymysql",
-    "FastAPI": "fastapi", "Django": "django", "Flask": "flask", "Express": "express",
+    "Uvicorn": "uvicorn", "FastAPI": "fastapi", "Django": "django", "Flask": "flask", "Express": "express",
     "React": "react", "Vue": "vue", "Next.js": "next", "Python": "python",
     "Java": "java|openjdk|eclipse-temurin", "Go": "go|golang", "SQLite": "sqlite|sqlite3",
     "Nginx": "nginx", "Elasticsearch": "elasticsearch", "SQLAlchemy": "sqlalchemy",
@@ -40,6 +40,11 @@ COMPONENTS = {
     for name, aliases in ALIASES.items()
 }
 VERSION_RE = r"[~^<>=!]{0,2}\d{1,4}(?:\.\d{1,4}){0,3}(?![\w.])"
+DECLARATION = re.compile(
+    r"""(?:\[[\w, -]+\])?['"]?\s*:?\s*['"]?v?("""
+    + VERSION_RE + r"(?:(?:\s*,\s*|\s+(?=[<>]))" + VERSION_RE + r")*"
+    + r"(?:-(?:alpine|slim|bookworm|bullseye)(?:\d+(?:\.\d+)*)?)?)(?![\w.-])"
+)
 IMPORT = re.compile(r"""^\s*(?:from\s+|import\s+|(?:const|let|var)\s+.{1,80}require\(|using\s+|use\s+)(.{1,250})""")
 BUSINESS = "audience deployment users online concurrency peak_qps target_qps data latency reliability consistency resources cost".split()
 
@@ -113,8 +118,6 @@ def inputs(root, full):
         for name in sorted(files):
             path = folder / name
             n = name.lower()
-            if linked(path) or not path.is_file() or path.stat().st_nlink != 1:
-                continue
             if n in MANIFEST or n.endswith(".csproj"):
                 kind = "manifest"
             elif n in LOCK:
@@ -130,12 +133,35 @@ def inputs(root, full):
                 kind = "source"
             else:
                 continue
-            yield path, kind
+            if not linked(path) and path.is_file() and path.stat().st_nlink == 1:
+                yield path, kind
 
 
 def raise_error(error):
     """传播遍历错误，防止无权限被误判为没有证据。"""
     raise error
+
+
+def package_lines(content):
+    """只分析 npm 清单中的直接依赖和运行时，排除脚本与其他文本。"""
+    manifest = json.loads(content)
+    if not isinstance(manifest, dict):
+        raise ValueError("invalid package.json")
+    for group in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "engines"):
+        items = manifest.get(group, {})
+        if isinstance(items, dict):
+            for key, value in items.items():
+                if isinstance(value, str) and any(p.fullmatch(key) for p in COMPONENTS.values()):
+                    yield f"{key}:{value}"
+
+
+# 仅标出调用线索。构造客户端不能证明请求成功，也不自动变成已使用。
+CALL = re.compile(
+    r"\b(redis|psycopg2?|pymongo|mysql|sqlite3|fastapi|flask|express|kafka|mongoose|"
+    r"asyncpg|sqlalchemy|uvicorn|springapplication)"
+    r"(?:\.(?:connect|create_client|createClient|Redis|MongoClient|run|from_url|create_engine))?\s*\(",
+    re.I,
+)
 
 
 def inspect(root, full):
@@ -157,28 +183,36 @@ def inspect(root, full):
         if kind == "source":
             lang = LANG[path.suffix]
             if lang not in languages:
-                findings.add((lang, "source", rel, ""))
+                findings.add((lang, "source", rel, "", ""))
                 languages.add(lang)
             if path.stem.lower() in ("main", "server", "index", "app", "program") or (
                     "SpringApplication.run(" in content or "__main__" in content):
-                findings.add((lang, "entry", rel, ""))
+                findings.add((lang, "entry", rel, "", ""))
         elif kind == "deploy":
             platform = "Docker" if path.name.lower().startswith("dockerfile") else (
                 "Kubernetes" if path.name.lower().startswith("deployment.") else "Compose")
-            findings.add((platform, kind, rel, ""))
+            findings.add((platform, kind, rel, "", ""))
         if kind == "env":
             # 只检测已知服务前缀，连原始变量名也不保存。
             content = "\n".join(re.findall(
                 r"(?mi)^\s*(?:export\s+)?(REDIS|MYSQL|POSTGRES|MONGO|RABBITMQ|KAFKA)_(?:HOST|PORT|URL|URI)\s*=", content))
         if kind != "source":
             fingerprints[rel] = digest(content.encode())
+            if not full:
+                continue
         if path.name in (".nvmrc", ".python-version"):
             if re.fullmatch(VERSION_RE, content.strip()):
-                findings.add(("Node.js" if path.name == ".nvmrc" else "Python", kind, rel, content.strip()))
-        for line in content.splitlines():
+                findings.add(("Node.js" if path.name == ".nvmrc" else "Python", kind, rel, content.strip(), ""))
+        lines = package_lines(content) if path.name == "package.json" else content.splitlines()
+        for line in lines:
             if line.lstrip().startswith(("#", "//", "<!--")):
                 continue
             if kind == "source":
+                for call in CALL.finditer(line):
+                    package = call[1].lower()
+                    for name, pattern in COMPONENTS.items():
+                        if pattern.fullmatch(package):
+                            findings.add((name, "call", rel, "", package))
                 match = IMPORT.match(line)
                 if not match:
                     continue
@@ -186,8 +220,10 @@ def inspect(root, full):
             elif kind == "config":
                 line = re.split(r"[:=]", line, 1)[0]
             elif kind == "deploy":
-                if not re.match(r"(?i)^\s*(?:FROM\s|image\s*:)", line):
+                if "@" in line or not re.match(r"(?i)^\s*(?:FROM\s|(?:-\s*)?image\s*:)", line):
                     continue
+            if kind == "manifest" and ("://" in line or "@" in line):
+                continue
             for name, pattern in COMPONENTS.items():
                 match = pattern.search(line)
                 if not match:
@@ -195,12 +231,12 @@ def inspect(root, full):
                 version = ""
                 if kind in ("manifest", "deploy"):
                     tail = line[match.end():]
-                    number = re.match(r"""['"]?\s*:?\s*['"]?v?(""" + VERSION_RE + ")", tail)
+                    number = DECLARATION.match(tail)
                     if number:
                         version = number[1]
-                findings.add((name, "import" if kind == "source" else kind, rel, version))
-    rows = [dict(component=c, signal=s, path=p, version=v or None, confidence="inferred")
-            for c, s, p, v in sorted(findings)]
+                findings.add((name, "import" if kind == "source" else kind, rel, version, match[0].lower()))
+    rows = [dict(component=c, package=package or None, signal=s, path=p, version=v or None, confidence="inferred")
+            for c, s, p, v, package in sorted(findings)]
     return dict(files=fingerprints, findings=rows, skipped=skipped)
 
 
@@ -220,7 +256,10 @@ def read_profile(path):
         raise ValueError("unknown profile format")
     profile = json.loads(body[len(PROFILE_HEADER):-len(END)])
     if (not isinstance(profile, dict) or profile.get("schema") != 1
-            or profile.get("confirmed") is not True or not isinstance(profile.get("files"), dict)):
+            or profile.get("confirmed") is not True or not isinstance(profile.get("files"), dict)
+            or not isinstance(profile.get("stack"), dict) or set(profile["stack"]) != set(GROUPS)
+            or not isinstance(profile.get("business"), dict) or set(profile["business"]) != set(BUSINESS)
+            or any(not isinstance(group, list) for group in profile["stack"].values())):
         raise ValueError("unsupported or unconfirmed profile")
     return profile, digest(raw)
 
@@ -257,7 +296,7 @@ def protection(root, owner, head):
     ignore = safe(owner / ".gitignore")
     lines = ignore.read_bytes().decode("utf-8-sig").splitlines() if ignore.exists() else []
     if head is None:
-        return False, RULE in lines
+        return False, bool(lines and lines[-1] == RULE)
     tracked = any(git(p, "ls-files", "--", CONTEXT) for p in {root, owner})
     ignored = bool(git(owner, "check-ignore", "--no-index", "--", CONTEXT + "/", allowed=(0, 1)))
     return tracked, ignored and any(s in lines for s in (RULE, CONTEXT + "/", CONTEXT, "/" + CONTEXT))
