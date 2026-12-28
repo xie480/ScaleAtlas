@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xie480/ScaleAtlas/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.0-2563eb" alt="Release v1.0.0"></a>
+  <a href="https://github.com/xie480/ScaleAtlas/releases/latest"><img src="https://img.shields.io/badge/release-v1.1.0-2563eb" alt="Release v1.1.0"></a>
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB" alt="Python 3.12 or later">
   <img src="https://img.shields.io/badge/dependencies-standard%20library-5B8C5A" alt="Python standard library only">
 </p>
@@ -51,7 +51,7 @@ ScaleAtlas 采用通用的 [Agent Skills 目录结构](https://agentskills.io/sp
 
 在 Codex 中使用 Skill Installer：
 
-    $skill-installer --url https://github.com/xie480/ScaleAtlas/tree/v1.0.0/skills/scale-atlas
+    $skill-installer --url https://github.com/xie480/ScaleAtlas/tree/v1.1.0/skills/scale-atlas
 
 然后调用 <code>$scale-atlas 初始化当前项目画像</code>。Codex 会在新会话中发现用户级 Skill。
 
@@ -116,7 +116,7 @@ Windows、Python 3.13 环境下的 22 项自动化测试已通过，覆盖空目
 
 ## 发布
 
-当前稳定版本为 [v1.0.0](https://github.com/xie480/ScaleAtlas/releases/tag/v1.0.0)。变更记录见 [Releases](https://github.com/xie480/ScaleAtlas/releases)。
+当前稳定版本为 [v1.1.0](https://github.com/xie480/ScaleAtlas/releases/tag/v1.1.0)。变更记录见 [Releases](https://github.com/xie480/ScaleAtlas/releases)。
 
 ### 结构化负载目标
 
