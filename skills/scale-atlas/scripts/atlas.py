@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -47,6 +48,9 @@ DECLARATION = re.compile(
 )
 IMPORT = re.compile(r"""^\s*(?:from\s+|import\s+|(?:const|let|var)\s+.{1,80}require\(|using\s+|use\s+)(.{1,250})""")
 BUSINESS = "audience deployment users online concurrency peak_qps target_qps data latency reliability consistency resources cost".split()
+TARGET_UNITS = {"users": "users", "online": "users", "concurrency": "in_flight_requests",
+                "peak_qps": "requests_per_second", "target_qps": "requests_per_second", "data": "rows"}
+MAX_TARGET = 2 ** 53 - 1  # Exact JSON integer range across runtimes.
 
 
 def digest(data):
@@ -246,6 +250,39 @@ GROUPS = ("used", "declared", "planned")
 SECRET = re.compile(r"(?i)://|@|[=\x00-\x1f`]|password|secret|token|private.key|api.key|credential|密码|密钥|账号|令牌|[a-z0-9_-]{32,}")
 
 
+def target_value(key, value):
+    """Validate an explicitly confirmed numeric workload target; null is unknown."""
+    if value is None:
+        return None
+    allowed = (int, float) if key.endswith("_qps") else (int,)
+    if type(value) not in allowed or not 0 < value <= MAX_TARGET or not math.isfinite(value):
+        raise ValueError("invalid business target: " + key)
+    return value
+
+
+def read_targets(profile):
+    """Validate extension without deriving numbers from the legacy business text."""
+    targets = profile.get("business_targets", {})
+    if not isinstance(targets, dict) or set(targets) - set(TARGET_UNITS):
+        raise ValueError("invalid business targets")
+    for key, record in targets.items():
+        if record is None:
+            continue
+        if not isinstance(record, dict) or set(record) != {"value", "basis"} or record["value"] is None:
+            raise ValueError("invalid business target record: " + key)
+        target_value(key, record["value"])
+        if record["basis"] is not None:
+            text_field(record["basis"])
+    return targets
+
+
+def target_status(profile):
+    """Expose unknown/stale fields separately; a stale target is not authoritative."""
+    targets = read_targets(profile) if profile else {}
+    return {key: ("confirmed" if targets.get(key) and targets[key]["basis"] == profile["business"][key]
+                 else "stale" if targets.get(key) else "unconfirmed") for key in TARGET_UNITS}
+
+
 def read_profile(path):
     """返回画像和原始内容摘要。拒绝覆盖格式未知或手工扩展的文件。"""
     if not path.exists():
@@ -261,6 +298,7 @@ def read_profile(path):
             or not isinstance(profile.get("business"), dict) or set(profile["business"]) != set(BUSINESS)
             or any(not isinstance(group, list) for group in profile["stack"].values())):
         raise ValueError("unsupported or unconfirmed profile")
+    read_targets(profile)
     return profile, digest(raw)
 
 
@@ -313,10 +351,13 @@ def confirm(request, previous, review, scan, head):
     """合并明确确认的字段。技术分组按组替换，业务按字段增量更新。"""
     if (not isinstance(request, dict) or request.get("review") != review
             or request.get("confirmed") is not True
-            or set(request) - {"review", "confirmed", "stack", "business"}):
+            or set(request) - {"review", "confirmed", "stack", "business", "business_targets"}):
         raise ValueError("missing confirmation or stale review")
     stack = request.get("stack", {})
     business = request.get("business", {})
+    targets = request.get("business_targets", {})
+    if not isinstance(targets, dict) or set(targets) - set(TARGET_UNITS):
+        raise ValueError("invalid business targets")
     if (not isinstance(stack, dict) or not isinstance(business, dict)
             or set(stack) - set(GROUPS) or set(business) - set(BUSINESS)):
         raise ValueError("invalid fields")
@@ -341,8 +382,16 @@ def confirm(request, previous, review, scan, head):
                 raise ValueError("invalid evidence reference")
             records.append(row)
         profile["stack"][group] = records
+    existing = dict(read_targets(profile))
     for key, value in business.items():
-        profile["business"][key] = text_field(value) if value is not None else None
+        new = text_field(value) if value is not None else None
+        if key in TARGET_UNITS and new != profile["business"].get(key):
+            existing.pop(key, None)  # Changing the basis requires explicit numerical reconfirmation.
+        profile["business"][key] = new
+    for key, value in targets.items():
+        value = target_value(key, value)
+        existing[key] = None if value is None else dict(value=value, basis=profile["business"][key])
+    profile["business_targets"] = {key: existing.get(key) for key in TARGET_UNITS}
     profile.update(scanner=VERSION, confirmed_at=stamp, scanned_at=scan["at"], head=head,
                    files=scan["files"], fingerprint=token(scan["files"]))
     return profile
@@ -399,14 +448,15 @@ def execute(command, directory):
                   profile=previous, fingerprint=fingerprint, skipped=scan["skipped"],
                   scanner_changed=bool(previous and previous.get("scanner") != VERSION),
                   changed=sorted(k for k in current.keys() | old.keys() if current.get(k) != old.get(k)),
-                  baseline=baseline(base, head, fingerprint))
+                  baseline=baseline(base, head, fingerprint),
+                   business_target_status=target_status(previous))
     if command == "status":
         return result
     review = token([VERSION, str(root), str(owner), head, revision, scan])
     scan["at"] = now().isoformat()
     if command == "scan":
         return dict(result, review=review, scanned_at=scan["at"], findings=scan["findings"],
-                    business_fields=BUSINESS)
+                    business_fields=BUSINESS, business_target_fields=TARGET_UNITS)
     request = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     profile = confirm(request, previous, review, scan, head)
     save(owner, path, revision, profile, ignored, root, head)

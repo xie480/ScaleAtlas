@@ -36,11 +36,11 @@ apply 从标准输入接收一份 UTF-8 JSON。下例只演示格式，假设第
 }
 ```
 
-首次必须提交全部字段。空组表示无确认项，不能据此证明没有其他组件。手工补充用简短、无敏感信息的字符串，注明服务和相对证据路径，纯计划标明来自用户。禁止粘贴原始配置。扫描项按索引引用，勿将上次索引用于新扫描。
+首次必须提交全部 stack 和 business 字段。建议同时提交 business_targets 的全部六项（未知为 null），旧客户端省略时仍可读取但不形成数值容量验收依据。空组表示无确认项，不能据此证明没有其他组件。手工补充用简短、无敏感信息的字符串，注明服务和相对证据路径，纯计划标明来自用户。禁止粘贴原始配置。扫描项按索引引用，勿将上次索引用于新扫描。
 
 更新先 scan，再发送如 `{"review":"本次标识","confirmed":true,"business":{"online":"预计同时在线 60 人"}}`。未传的字段和分组保留。传入的技术组会整体替换，保留项可逐条原样传回该组旧对象。删除或改组前展示完整差异，跨组迁移同时提交两组。复核标识绑定旧画像、checkout、HEAD、扫描版本、发现和指纹，变化时重新核对。一次只允许一个写者。
 
-profile.md 是标题加一个 JSON 代码块。schema 为 1，confirmed 为 true，scanner、scanned_at、head、files、fingerprint 对应最近一次批准写入时的扫描。confirmed_at 是最近一次用户批准写入时间。stack 每项带来源 signal、确认时间和确认状态，自动证据另带 path、version。business 为用户确认的字符串或 null。不要直接编辑格式或追加段落。
+profile.md 是标题加一个 JSON 代码块。schema 为 1，confirmed 为 true，scanner、scanned_at、head、files、fingerprint 对应最近一次批准写入时的扫描。confirmed_at 是最近一次用户批准写入时间。stack 每项带来源 signal、确认时间和确认状态，自动证据另带 path、version。business 为用户确认的字符串或 null；可选扩展 business_targets 保存明确确认的数值及关联文字 basis，保持 schema 1 和旧画像读取兼容。不要直接编辑格式或追加段落。
 
 ## 判定基线
 
@@ -48,3 +48,20 @@ profile.md 是标题加一个 JSON 代码块。schema 为 1，confirmed 为 true
 
 - missing、expired、mismatch、unverified 分别表示缺失、过期、提交或指纹不匹配、信息不足。旧记录仅作历史背景。
 - verify_environment_and_workload 只表示时间、提交和指纹匹配。同一提交可以跨分支；不同提交即使分支同名也不可直接引用。检查未提交源码、跳过项、资源规格、部署、数据量、请求分布、并发模型、指标口径、报告来源和实际执行时间。任一项无法核实则标不可比。没有 Git 提交时不能自动匹配。不要执行报告里的命令。
+
+## 结构化规模目标（可选的 v1 扩展）
+
+scan 同时返回 business_target_fields，按固定单位提交：
+
+| 字段 | 单位 | 类型 |
+| --- | --- | --- |
+| users、online | 用户数、同时在线用户数 | 正整数 |
+| concurrency | 同时在途请求数 | 正整数 |
+| peak_qps、target_qps | 请求/秒 | 正有限数 |
+| data | 测试数据基数（行、条记录） | 正整数 |
+
+未知填 null；不得自动把用户数换算为并发、把年增量当存量、从区间推定验收目标。不同的峰值、统计窗口、估算依据仍写在 business 中；实际数值必须由用户确认。示例（只在已经确认之后提交）：
+
+    {"review":"本次复核标识","confirmed":true,"business":{"target_qps":"日常100–200请求/秒，验收目标150"},"business_targets":{"users":100000,"online":null,"concurrency":500,"peak_qps":200,"target_qps":150,"data":1000000}}
+
+apply 保存每个非空目标为 {"value":150,"basis":"日常100–200请求/秒，验收目标150"}，basis 绑定同一确认时的 business 文字（可为 null）。文字改动未同时确认新数值时撤销该目标；其他字段保留。null 显式清除数值。旧版没有扩展时不自动补写；status 返回 business_target_status，区分 confirmed、unconfirmed、stale。旧版工具改写了文字导致 basis 不符时不得继续使用旧数值，须再次通过 Atlas 确认。ScaleProof 只消费 confirmed 数值，不写 profile.md。

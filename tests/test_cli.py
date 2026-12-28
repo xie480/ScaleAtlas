@@ -63,6 +63,62 @@ class AtlasTest(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [self.profile])
         self.assertIsNone(self.run_cli()["profile"]["business"]["users"])
 
+    def test_structured_targets(self):
+        """Confirmed numerical targets and human context are independent."""
+        req = self.request()
+        req["business"]["users"] = "about 100,000 users"
+        req["business"]["target_qps"] = "100-200 estimated; acceptance 150"
+        req["business_targets"] = {"users": 100000, "target_qps": 150.5, "online": None}
+        self.run_cli("apply", req)
+        profile = self.run_cli()["profile"]
+        self.assertEqual(profile["business_targets"]["users"]["value"], 100000)
+        self.assertEqual(profile["business_targets"]["target_qps"]["value"], 150.5)
+        self.assertIsNone(profile["business_targets"]["online"])
+        self.assertEqual(self.run_cli()["business_target_status"]["users"], "confirmed")
+        patch = dict(confirmed=True, review=self.request()["review"], business={"users": "200000 users"})
+        self.run_cli("apply", patch)
+        now = self.run_cli()
+        self.assertIsNone(now["profile"]["business_targets"]["users"])
+        self.assertEqual(now["business_target_status"]["users"], "unconfirmed")
+        self.assertEqual(now["profile"]["business_targets"]["target_qps"]["value"], 150.5)
+        self.run_cli("apply", dict(confirmed=True, review=self.request()["review"], business_targets={"users": 200000}))
+        self.assertEqual(self.run_cli()["profile"]["business_targets"]["users"]["value"], 200000)
+
+    def test_structured_invalid(self):
+        """Reject malformed, boolean, fractional count, negative and secret text; no write."""
+        for patch in ({"users": True}, {"online": 1.5}, {"target_qps": -1},
+                      {"data": 2**54}, {"concurrency": "5"}, {"misc": 5}, {"peak_qps": float("inf")}):
+            req = self.request()
+            req["business_targets"] = patch
+            self.run_cli("apply", req, fail=True)
+            self.assertFalse(self.profile.exists())
+
+    def test_legacy_targets(self):
+        """A legacy profile is readable, with numbers requiring confirmation."""
+        req = self.request()
+        req["business"]["users"] = "100000 users"
+        self.run_cli("apply", req)
+        body = self.profile.read_text(encoding="utf-8")
+        start, end = body.index("{"), body.rindex("}") + 1
+        obj = json.loads(body[start:end])
+        obj.pop("business_targets")
+        self.profile.write_text(body[:start]+json.dumps(obj)+body[end:], encoding="utf-8")
+        before = self.profile.read_bytes()
+        self.assertEqual(self.run_cli()["business_target_status"]["users"], "unconfirmed")
+        self.assertEqual(before, self.profile.read_bytes())
+        self.run_cli("apply", dict(confirmed=True, review=self.request()["review"], business_targets={"users": 100000}))
+        self.assertEqual(self.run_cli()["business_target_status"]["users"], "confirmed")
+        body = self.profile.read_text(encoding="utf-8")
+        start, end = body.index("{"), body.rindex("}") + 1
+        obj = json.loads(body[start:end])
+        obj["business"]["users"] = "changed by old client"
+        self.profile.write_text(body[:start]+json.dumps(obj)+body[end:], encoding="utf-8")
+        before = self.profile.read_bytes()
+        self.assertEqual(self.run_cli()["business_target_status"]["users"], "stale")
+        self.assertEqual(before, self.profile.read_bytes())
+        self.run_cli("apply", dict(confirmed=True, review=self.request()["review"], business_targets={"users": None}))
+        self.assertEqual(self.run_cli()["business_target_status"]["users"], "unconfirmed")
+
     def test_unconfirmed(self):
         """不完整或未批准的输入不写任何资料。"""
         req = self.request()

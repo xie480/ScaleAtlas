@@ -117,3 +117,7 @@ Windows、Python 3.13 环境下的 22 项自动化测试已通过，覆盖空目
 ## 发布
 
 当前稳定版本为 [v1.0.0](https://github.com/xie480/ScaleAtlas/releases/tag/v1.0.0)。变更记录见 [Releases](https://github.com/xie480/ScaleAtlas/releases)。
+
+### 结构化负载目标
+
+初始化或更新画像时，除了自然语言 business，还可通过 business_targets 确认用户数、在线数、在途并发、峰值 QPS、目标 QPS、数据行数。未知值填 null，绝不自动猜测。ScaleProof 可按固定单位校验规模；旧画像仍可读取，数值待确认时只作部分覆盖。详见[契约](skills/scale-atlas/references/contract.md)。
