@@ -1,6 +1,6 @@
 <h1 align="center">ScaleAtlas</h1>
 
-[简体中文](README.md) · **English**
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 <p align="center">
   <strong>Keep AI design and implementation aligned with the real scale of a project</strong><br>
